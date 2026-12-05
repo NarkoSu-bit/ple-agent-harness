@@ -13,7 +13,14 @@
 # limitations under the License.
 
 name: ple-markonah
-model_api: google-cloud/gemini-4-hydrogen
+# Model switched 2026-12-05 from google-cloud/gemini-4-hydrogen to
+# google-cloud/gemma-4-26b-a4b-it: the Gemini API key is on the free tier,
+# which allows only 20 generateContent requests/day for Hydrogen/Carbon/Neon/
+# Flash/Pro (all exhausted 2026-12-05). Gemma 4 26B is a sponsor model with
+# 14,400 free-tier requests/day, the only sponsor model with enough quota
+# to run agent tasks. Artifacts in this submission were generated with
+# gemma-4-26b-a4b-it via the public Gemini API (same model id).
+model_api: google-cloud/gemma-4-26b-a4b-it
 install: >-
   uv venv --python 3.12 /opt/harness/venv
   && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt

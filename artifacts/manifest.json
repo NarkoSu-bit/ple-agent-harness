@@ -1,0 +1,34 @@
+{
+ "format": 1,
+ "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
+ "created": "2026-12-05T17:55:17Z",
+ "harness": {
+  "name": "ple-markonah",
+  "model_api": "google-cloud/gemma-4-26b-a4b-it",
+  "tree": "42cea2f58d1e300affb0943d78ec189d6bfc78e940bb3afcbd6e4ac7b3efbcaf",
+  "files": {
+   ".gitignore": "100644 fda3ba9bfb473fac576abce66431240652b74131",
+   "BUILD-NOTES.md": "100644 91b7b935c6577bf35d3384c8868a7cbc52b8e98f",
+   "README.md": "100644 51f75ad5baef0b5e0eee5f85c42b9bd56b17e5ba",
+   "requirements.txt": "100644 ff8509be2f9ec37b0160dadcf799d84313ab8296",
+   "serve.py": "100644 fd04f8d81ba4dabc713adf12f17293bfd71e6cba",
+   "submission.yaml": "100644 a2cbae8d1e7095448e4dabfba9a257201ac74e7a",
+   "taskbridge.py": "100644 26cc3d6cf8dbcaed859731ce9a6881f4ca8bfe40"
+  },
+  "commit": "d8dee25c5f37496641540e1fbf35bd92b3b9071b",
+  "dirty": true
+ },
+ "tasks": {
+  "cooling-water-flush-plan": {
+   "run": "local-mock-harbor-2026-12-05-gemma",
+   "trial": null,
+   "ended": "2026-12-06T00:24:00Z",
+   "reward": null,
+   "tree": null,
+   "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
+   "files": {},
+   "final_message": "d5193d431ea62e7d0606e8058d56b5d5d6969cf9",
+   "note": "No usable artifacts: the run ended on persistent Gemini 429/503 before a deliverable was produced. No file under files/; the grader does not read final_message.md, so this task scores 0. Trajectory kept for inspection."
+  }
+ }
+}

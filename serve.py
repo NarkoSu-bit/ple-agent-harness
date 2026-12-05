@@ -115,20 +115,27 @@ client = openai.AsyncOpenAI(max_retries=5, timeout=1800)
 PLANNER = """You plan an engineering task that another engineer will carry out in a Linux container with no internet \
 access. Inspect the task's files with your tools (bash starts in {workdir}), but do not create or change any file. \
 Use read_image to look at any drawing, plan, or figure the task points to, and use the task's MCP tools (mcp_find, \
-mcp_call) to read documents and spreadsheets the task provides. Then reply with the plan: each deliverable with its \
+mcp_call) to read documents and spreadsheets the task provides. If mcp_find replies "no MCP tool matches that query", \
+the task has no MCP tool for that job: do NOT keep searching with other queries; inspect the files directly with \
+bash and Python instead. Then reply with the plan: each deliverable with its \
 exact path and format, what it must contain, the data and method to use, and how to check it."""
 
 WORKER = """You are an expert engineer working on a task in a Linux container with no internet access. Your tools \
 act inside it, and bash starts in {workdir}. A plan for the task follows it; use it, and correct it where the files \
 show it is wrong. Compute with code, not by hand, and recompute every number you write before you deliver it. \
 Read drawings with read_image, read documents and spreadsheets through the task's MCP tools (mcp_find, mcp_call), \
-and write each deliverable exactly where and in the format the task asks, then open it again to check it. When you \
+and write each deliverable exactly where and in the format the task asks, then open it again to check it. If \
+mcp_find replies "no MCP tool matches that query" for a query, the task has no MCP tool for that job: do NOT keep \
+searching with other queries; do the job directly with bash and Python instead (python-docx, openpyxl, ezdxf, \
+pandas and similar libraries are available). When you \
 are done, reply without calling a tool: a short summary of each deliverable, where it is, and the key results."""
 
 VERIFIER = """You check an engineer's work on a task in a Linux container. You get the task, the plan, and the \
 engineer's summary of what was delivered. Open every deliverable with your tools (bash starts in {workdir}), look at \
 drawings with read_image, and read documents and spreadsheets through the task's MCP tools (mcp_find, mcp_call) to \
-check them against the task: the path, the format, every part the task asks for, and the key numbers, recomputed. Do \
+check them against the task: the path, the format, every part the task asks for, and the key numbers, recomputed. If \
+mcp_find replies "no MCP tool matches that query", the task has no MCP tool for that job: do NOT keep searching with \
+other queries; open the files directly with bash and Python instead. Do \
 not create or change any file. If everything holds, reply with the single word PASS and nothing else. Otherwise reply \
 with a numbered list of the gaps, each specific enough to fix."""
 
@@ -697,12 +704,16 @@ async def solve(session):
     return left is None or left - wrap_up >= MIN_STEP_SEC
 
   mcp, mcp_section = await connect_mcp(session)
+  # Only offer mcp_find/mcp_call when the task actually provides MCP
+  # servers. Offering them with an empty catalog makes weaker models loop
+  # searching for tools that do not exist instead of using bash/Python.
+  mcp_tools = MCP_TOOLS if mcp else []
   task = session.instruction
   plan = await agent(
       session,
       mcp,
       conversation(PLANNER, session, task, mcp_section),
-      READ_ONLY + MCP_TOOLS,
+      READ_ONLY + mcp_tools,
       until(1 - PLAN_SHARE),
   )
   await session.log(f"plan: {plan[:1000]}")
@@ -710,7 +721,7 @@ async def solve(session):
       WORKER, session, f"{task}\n\n## Plan\n{plan}", mcp_section
   )
   summary = await agent(
-      session, mcp, work, TOOLS + MCP_TOOLS, until(CHECK_SHARE), final=True
+      session, mcp, work, TOOLS + mcp_tools, until(CHECK_SHARE), final=True
   )
   for _ in range(MAX_FIX_ROUNDS):
     if not time_for(until(CHECK_SHARE / 2)):
@@ -723,7 +734,7 @@ async def solve(session):
         session,
         mcp,
         conversation(VERIFIER, session, review, mcp_section),
-        READ_ONLY + MCP_TOOLS,
+        READ_ONLY + mcp_tools,
         until(CHECK_SHARE / 2),
     )
     await session.log(f"verifier: {verdict[:1000]}")
@@ -742,7 +753,7 @@ async def solve(session):
         ),
     })
     summary = (
-        await agent(session, mcp, work, TOOLS + MCP_TOOLS, WRAP_UP_SEC, final=True)
+        await agent(session, mcp, work, TOOLS + mcp_tools, WRAP_UP_SEC, final=True)
         or summary
     )
   return summary or session.final_message
