@@ -40,11 +40,36 @@ verify-and-fix rounds (`MAX_FIX_ROUNDS`).
 
 ## Model
 
-`model_api: google-cloud/gemini-4-hydrogen` (provisional — see BUILD-NOTES.md).
-Same price as Gemini 3.8 Flash ($1.50 / $7.50 per 1M input/output tokens),
-newer Gemini 4 generation. The choice is confirmed or changed after running
-a few dev tasks with 2–3 candidate models (score vs. cost, the competition's
-Pareto ranking).
+`model_api: google-cloud/gemini-4-hydrogen` is the declared Stage 2 model
+(official kit model id; $1.50 / $7.50 per 1M input/output tokens). The
+committed `artifacts/` were generated locally on 2026-12-05 with Gemma 4 26B
+through the public Gemini API free tier, because that key's free tier allows
+only 20 requests/day for Hydrogen-class models; the evaluator proxy removes
+that quota constraint. The switch after artifact generation is documented in
+`submission.yaml` and the writeup. Hydrogen has not been measured on a
+completed dev task, so this is a reasoned bet, not a measured result.
+
+## Reliability fixes (2026-12-25, mock-tested locally)
+
+Dev runs scored 0.0 because every run died on infrastructure (quota,
+per-minute token caps, 429/503) before any deliverable existed. Three fixes
+target exactly that, each covered by `tests/test_harness_fixes.py` with a
+mock session/model (no paid API):
+
+- **Deliverable-first checkpointing.** After planning, the harness creates a
+  structurally valid placeholder at each deliverable path named in the plan
+  that does not exist yet (valid zip for `.zip`, skeleton text/JSON/CSV for
+  text formats), and the worker prompt requires checkpointing other formats
+  as its first action and overwriting the placeholder as numbers firm up. An
+  interruption now leaves a preliminary package instead of nothing.
+- **Vision degradation.** If the endpoint rejects a request carrying an
+  image with HTTP 400 (text-only model), the image parts are stripped once,
+  replaced with a caption note, and the call retried; later `read_image`
+  calls return caption-only guidance instead of failing the run.
+- **Request-size budget.** Before each model call the harness estimates the
+  request size and trims the oldest tool results until it fits
+  `REQUEST_TOKEN_BUDGET` (default 60,000 estimated tokens), so context
+  growth cannot walk into a per-minute token cap mid-task.
 
 ## Files
 
@@ -54,6 +79,9 @@ Pareto ranking).
 | `taskbridge.py` | The serve protocol (from the kit, unchanged) |
 | `submission.yaml` | Entry name, model, install/serve commands |
 | `requirements.txt` | `openai`, `websockets`, `Pillow` (image downscale) |
+| `LICENSE` | Apache-2.0 |
+| `artifacts/` | Dev-set artifacts (1 attempted task, kept for inspection) |
+| `tests/test_harness_fixes.py` | Mock tests for the reliability fixes |
 
 ## Validate (no Docker needed)
 

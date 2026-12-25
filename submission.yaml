@@ -13,14 +13,18 @@
 # limitations under the License.
 
 name: ple-markonah
-# Model switched 2026-12-05 from google-cloud/gemini-4-hydrogen to
-# google-cloud/gemma-4-26b-a4b-it: the Gemini API key is on the free tier,
-# which allows only 20 generateContent requests/day for Hydrogen/Carbon/Neon/
-# Flash/Pro (all exhausted 2026-12-05). Gemma 4 26B is a sponsor model with
-# 14,400 free-tier requests/day, the only sponsor model with enough quota
-# to run agent tasks. Artifacts in this submission were generated with
-# gemma-4-26b-a4b-it via the public Gemini API (same model id).
-model_api: google-cloud/gemma-4-26b-a4b-it
+# Stage 2 model declared 2026-12-25: google-cloud/gemini-4-hydrogen
+# (official id in the kit model list). The committed artifacts were
+# generated locally on 2026-12-05 with Gemma 4 26B through the public
+# Gemini API free tier, because that key allows only 20 generateContent
+# requests/day for Hydrogen/Carbon/Neon/Flash/Pro (all exhausted
+# 2026-12-05) while Gemma 4 26B allowed enough free-tier requests to run
+# agent tasks. The evaluator proxy removes that quota constraint, so the
+# declared Stage 2 model is Hydrogen; this switch after artifact
+# generation is documented here and in the writeup, per competition rules.
+# (The previous value, google-cloud/gemma-4-26b-a4b-it, was not an
+# official model id; the official Gemma id is google-cloud/gemma-4-26b.)
+model_api: google-cloud/gemini-4-hydrogen
 install: >-
   uv venv --python 3.12 /opt/harness/venv
   && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt

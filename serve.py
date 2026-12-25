@@ -47,6 +47,7 @@ import io
 import json
 import os
 import re
+import zipfile
 
 import openai
 import taskbridge
@@ -104,6 +105,26 @@ IMAGE_MAX_BYTES = 1_500_000
 # than one function per tool, so a task with many MCP tools never hits a
 # tool-count limit.
 MCP_FIND_LIMIT = 8
+# Estimated-token ceiling for one model request. The whole conversation is
+# resent every call, so without a budget context growth walks into a
+# per-minute token cap (observed: an 8,692-token request rejected by an
+# 8,000 TPM cap) or the context window mid-task. Oldest tool results are
+# trimmed before the call until the estimate fits. Set
+# REQUEST_TOKEN_BUDGET to the endpoint's per-minute cap when that is lower.
+REQUEST_TOKEN_BUDGET = int(os.environ.get("REQUEST_TOKEN_BUDGET", "60000"))
+# Set once the endpoint rejects an image with HTTP 400 (text-only model):
+# read_image then degrades to caption-only guidance instead of failing.
+VISION_DISABLED = False
+# Deliverable paths named in the plan get a structurally valid placeholder
+# before the worker starts, so an infrastructure failure leaves a
+# preliminary package instead of no deliverable at all. Only formats a
+# placeholder can be valid in without extra libraries; the worker prompt
+# covers the rest.
+CHECKPOINT_EXTS = (".zip", ".md", ".txt", ".csv", ".json")
+CHECKPOINT_PATH = re.compile(
+    r"(?<![\w/.-])((?:[\w.-]+/)*[\w.-]+\.(?:zip|md|txt|csv|json))(?![\w-])",
+    re.I,
+)
 
 # The evaluator sets OPENAI_BASE_URL and OPENAI_API_KEY for every model.
 # The SDK handles quick retries; recover() handles longer backoffs. Because
@@ -122,7 +143,11 @@ exact path and format, what it must contain, the data and method to use, and how
 
 WORKER = """You are an expert engineer working on a task in a Linux container with no internet access. Your tools \
 act inside it, and bash starts in {workdir}. A plan for the task follows it; use it, and correct it where the files \
-show it is wrong. Compute with code, not by hand, and recompute every number you write before you deliver it. \
+show it is wrong. Deliverable first: before deep analysis, make sure a structurally valid preliminary version of \
+each deliverable exists at its exact path (the harness may already have placed a placeholder there; for formats it \
+cannot placeholder, such as docx/xlsx/pdf, create a valid skeleton with the right libraries as your first action), \
+then overwrite it as your numbers firm up, so an interruption never leaves no deliverable at all. Compute with \
+code, not by hand, and recompute every number you write before you deliver it. \
 Read drawings with read_image, read documents and spreadsheets through the task's MCP tools (mcp_find, mcp_call), \
 and write each deliverable exactly where and in the format the task asks, then open it again to check it. If \
 mcp_find replies "no MCP tool matches that query" for a query, the task has no MCP tool for that job: do NOT keep \
@@ -383,6 +408,13 @@ async def run_tool(session, mcp, fn):
           f" bytes to {args['path']}"
       )
     if name == "read_image":
+      if VISION_DISABLED:
+        return (
+            "error: this endpoint rejected vision input earlier, so"
+            f" {args['path']} cannot be shown. Work caption-only:"
+            " extract text/data from the file with bash/Python (OCR,"
+            " pdf text, CAD entities) instead of viewing it."
+        )
       data = await session.read_file(args["path"])
       return image_parts(data, args["path"])
     if name == "mcp_find":
@@ -436,6 +468,19 @@ async def recover(session, messages, exc, waits, until):
   status = getattr(exc, "status_code", None)  # None: no HTTP answer
   if status == 400 and CONTEXT_FULL.search(str(exc)):
     return await shorten(session, messages)
+  if status == 400:
+    # A text-only endpoint rejects image_url parts with 400, which the
+    # retry classification otherwise treats as fatal. Degrade once:
+    # strip the images, remember not to send more, and retry caption-only.
+    stripped = strip_images(messages)
+    if stripped:
+      global VISION_DISABLED
+      VISION_DISABLED = True
+      await session.log(
+          f"endpoint rejected vision input; stripped {stripped} image"
+          " part(s), continuing caption-only"
+      )
+      return True
   wait = next(waits, None)
   if wait is None or not (
       status is None or status in (408, 409, 429) or status >= 500
@@ -495,6 +540,153 @@ async def shorten(session, messages):
           )
   await session.log(f"context full: cut {len(cut)} old tool results")
   return True
+
+
+def estimate_tokens(messages):
+  """Roughly estimates a request's token count from its text length.
+
+  Args:
+    messages: Conversation in OpenAI chat format.
+
+  Returns:
+    Estimated tokens (characters / 4, plus a flat charge per image part).
+  """
+  chars = 0
+  images = 0
+  for m in messages:
+    content = m.get("content")
+    if isinstance(content, str):
+      chars += len(content)
+    elif isinstance(content, list):
+      for p in content:
+        if not isinstance(p, dict):
+          continue
+        if p.get("type") == "image_url":
+          images += 1
+        else:
+          chars += len(str(p.get("text", "")))
+    for call in m.get("tool_calls") or []:
+      chars += len(json.dumps(call))
+  return chars // 4 + images * 1600
+
+
+async def enforce_request_budget(session, messages):
+  """Trims oldest tool results until the request fits the token budget.
+
+  Args:
+    session: Active `taskbridge.Session`, for logging.
+    messages: Conversation, shortened in place when over budget.
+
+  Returns:
+    Estimated tokens after trimming.
+  """
+  est = estimate_tokens(messages)
+  while est > REQUEST_TOKEN_BUDGET:
+    if not await shorten(session, messages):
+      break
+    est = estimate_tokens(messages)
+  return est
+
+
+def strip_images(messages):
+  """Replaces image parts with a caption note, in place.
+
+  Used once when the endpoint rejects vision input with HTTP 400, so the
+  retry carries the same conversation minus the images.
+
+  Args:
+    messages: Conversation in OpenAI chat format.
+
+  Returns:
+    How many image parts were stripped.
+  """
+  stripped = 0
+  for m in messages:
+    content = m.get("content")
+    if not isinstance(content, list):
+      continue
+    kept = []
+    for p in content:
+      if isinstance(p, dict) and p.get("type") == "image_url":
+        stripped += 1
+        kept.append({
+            "type": "text",
+            "text": (
+                "[image omitted: this endpoint rejected vision input;"
+                " work from the filename, extracted text, or OCR via"
+                " bash instead]"
+            ),
+        })
+      else:
+        kept.append(p)
+    m["content"] = kept
+  return stripped
+
+
+def placeholder_bytes(path):
+  """Builds a structurally valid preliminary deliverable for `path`.
+
+  Args:
+    path: Deliverable path; its extension picks the format.
+
+  Returns:
+    Bytes for a valid empty zip (with a README), or skeleton text/JSON/CSV.
+  """
+  note = (
+      "Preliminary checkpoint placeholder created by the harness before"
+      " analysis. The worker overwrites this file with the real"
+      " deliverable; if it survives, the run was interrupted.\n"
+  )
+  lower = path.lower()
+  if lower.endswith(".zip"):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+      zf.writestr("README.txt", note)
+    return buf.getvalue()
+  if lower.endswith(".json"):
+    return json.dumps({"status": "preliminary checkpoint", "note": note})
+  if lower.endswith(".csv"):
+    return "status,note\npreliminary checkpoint," + note.replace("\n", " ")
+  if lower.endswith(".md"):
+    return "# Preliminary checkpoint\n\n" + note
+  return note
+
+
+async def checkpoint_deliverables(session, plan):
+  """Creates placeholders at deliverable paths the plan names.
+
+  Only paths that do not exist yet are written, so task input files the
+  plan mentions are never touched. Failures are logged, never fatal.
+
+  Args:
+    session: Active `taskbridge.Session`.
+    plan: The planner's plan text.
+
+  Returns:
+    List of paths where a placeholder was created.
+  """
+  created = []
+  seen = set()
+  for match in CHECKPOINT_PATH.finditer(plan or ""):
+    path = match.group(1)
+    if path in seen or ".." in path.split("/"):
+      continue
+    seen.add(path)
+    if len(created) >= 6:
+      break
+    try:
+      await session.read_file(path)
+      continue  # exists already: an input file or a real deliverable
+    except Exception:  # noqa: BLE001 - missing/unreadable: checkpoint it
+      pass
+    try:
+      await session.write_file(path, placeholder_bytes(path))
+      created.append(path)
+    except Exception as exc:  # noqa: BLE001 - checkpointing is best-effort
+      await session.log(f"checkpoint failed for {path}: {exc}")
+  if created:
+    await session.log(f"deliverable checkpoints created: {created}")
+  return created
 
 
 def conversation(system, session, prompt, mcp_section=""):
@@ -586,6 +778,7 @@ async def agent(session, mcp, messages, tools, until, final=False):
       timeout = min(WRAP_UP_SEC, left)
     else:
       timeout = left - until
+    await enforce_request_budget(session, messages)
     try:
       reply = await asyncio.wait_for(
           client.chat.completions.create(
@@ -717,6 +910,10 @@ async def solve(session):
       until(1 - PLAN_SHARE),
   )
   await session.log(f"plan: {plan[:1000]}")
+  # Deliverable-first: a preliminary package at each planned deliverable
+  # path before analysis starts, so quota/429/restart failures degrade to
+  # a partial deliverable instead of scoring the same as doing nothing.
+  await checkpoint_deliverables(session, plan)
   work = conversation(
       WORKER, session, f"{task}\n\n## Plan\n{plan}", mcp_section
   )
